@@ -284,7 +284,20 @@ def _tab_manage():
         groups = db.get_groups(include_inactive=True)
         if groups:
             st.markdown("#### المجموعات وروابط المعلّمين")
-            base_url = st.text_input("رابط التطبيق الأساسي (لإنشاء روابط المعلّمين)", value=st.session_state.get("base_app_url", ""), placeholder="https://your-app.streamlit.app", key="base_app_url")
+            settings = db.get_settings()
+
+            def _save_base_app_url():
+                current = db.get_settings()
+                current["base_app_url"] = str(st.session_state.get("base_app_url", "")).strip()
+                db.save_settings(current)
+
+            base_url = st.text_input(
+                "رابط التطبيق الأساسي (لإنشاء روابط المعلّمين)",
+                value=settings.get("base_app_url", ""),
+                placeholder="https://your-app.streamlit.app",
+                key="base_app_url",
+                on_change=_save_base_app_url,
+            )
             for g in groups:
                 gid = int(g["id"])
                 active = g.get("active", True)

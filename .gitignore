@@ -5,3 +5,5 @@ service_account.json
 data_cache/
 *.egg-info/
 .env
+_smoke*.py
+.deploy/

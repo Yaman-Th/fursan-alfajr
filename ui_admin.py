@@ -189,7 +189,7 @@ def _tab_dashboard():
     with cdl1:
         st.download_button("تنزيل CSV", data=df.to_csv(index=False).encode("utf-8-sig"), file_name="leaderboard.csv", mime="text/csv")
     with cdl2:
-        jpg = leaderboard_to_jpeg(df, title="لوحة الصدارة - فرسان الفجر", subtitle=f"الفترة: {s_from} → {s_to}")
+        jpg = leaderboard_to_jpeg(df, title="لوحة الصدارة - فرسان الفجر", subtitle=f"الفترة: {s_from} - {s_to}")
         if jpg:
             st.download_button("تنزيل JPEG", data=jpg, file_name="leaderboard.jpg", mime="image/jpeg")
 
@@ -512,7 +512,7 @@ def _tab_export():
         g = db.get_group(group_id)
         if g:
             title = f"لوحة الصدارة - {g.get('name','')}"
-    subtitle = f"الفترة: {s_from} → {s_to}"
+    subtitle = f"الفترة: {s_from} - {s_to}"
 
     html = leaderboard_to_html(df, title=title, subtitle=subtitle)
     jpg = leaderboard_to_jpeg(df, title=title, subtitle=subtitle)
@@ -564,7 +564,7 @@ def _tab_today():
     if loc_id is not None:
         # show selected location name
         locs = {int(l["id"]): l.get("name", "") for l in db.load_collection("locations")}
-        subtitle += f" | مكان السكن: {locs.get(int(loc_id), '')}"
+        subtitle += f" - مكان السكن: {locs.get(int(loc_id), '')}"
 
     html = daily_attendance_to_html(ds, sections, title=title, subtitle=subtitle)
     jpg = daily_attendance_to_jpeg(ds, sections, title=title, subtitle=subtitle)

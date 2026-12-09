@@ -155,13 +155,13 @@ def render_teacher_page(ctx):
             width="stretch",
         )
     with c2:
-        period = f"{d_from} → {d_to}"
+        period = f"{d_from} - {d_to}"
         jpg = leaderboard_to_jpeg(df, title=f"لوحة الصدارة - {group.get('name','')}", subtitle=f"الفترة: {period}")
         if jpg:
             st.download_button("تنزيل JPEG", data=jpg, file_name=f"leaderboard_group_{gid}.jpg", mime="image/jpeg", width="stretch")
         else:
             st.caption("JPEG غير متاح (matplotlib غير مثبت)")
     with c3:
-        period = f"{d_from} → {d_to}"
+        period = f"{d_from} - {d_to}"
         html = leaderboard_to_html(df, title=f"لوحة الصدارة - {group.get('name','')}", subtitle=f"الفترة: {period}")
         st.download_button("تنزيل HTML", data=html.encode("utf-8"), file_name=f"leaderboard_group_{gid}.html", mime="text/html", width="stretch")

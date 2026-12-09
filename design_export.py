@@ -24,104 +24,39 @@ _FONT_PROP = None
 _FONT_READY = False
 
 
-def _ensure_arabic_font_file():
-    # Ensure an Arabic TTF exists in fonts/ (best-effort download).
-    font_dir = os.path.join(os.path.dirname(__file__), "fonts")
-    os.makedirs(font_dir, exist_ok=True)
-
-    targets = [
-        (
-            os.path.join(font_dir, "NotoSansArabic-Regular.ttf"),
-            [
-                "https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoSansArabic/NotoSansArabic-Regular.ttf",
-                "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Regular.ttf",
-                "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoSansArabic/NotoSansArabic-Regular.ttf",
-            ],
-        ),
-        (
-            os.path.join(font_dir, "NotoNaskhArabic-Regular.ttf"),
-            [
-                "https://cdn.jsdelivr.net/gh/googlefonts/noto-fonts@main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Regular.ttf",
-                "https://raw.githubusercontent.com/googlefonts/noto-fonts/main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Regular.ttf",
-                "https://github.com/googlefonts/noto-fonts/raw/main/hinted/ttf/NotoNaskhArabic/NotoNaskhArabic-Regular.ttf",
-            ],
-        ),
-    ]
-
-    # Return first existing valid font
-    for local, _ in targets:
-        if os.path.exists(local) and os.path.getsize(local) > 50000:
-            return local
-
-    try:
-        import requests
-        for local, urls in targets:
-            if os.path.exists(local) and os.path.getsize(local) > 50000:
-                return local
-            for url in urls:
-                try:
-                    r = requests.get(url, timeout=20, allow_redirects=True)
-                    if r.status_code == 200 and len(r.content) > 50000:
-                        with open(local, "wb") as f:
-                            f.write(r.content)
-                        return local
-                except Exception:
-                    continue
-    except Exception:
-        pass
-    # fallback: any existing
-    for local, _ in targets:
-        if os.path.exists(local) and os.path.getsize(local) > 50000:
-            return local
-    return None
-
-
 def _init_font():
     global _FONT_PROP, _FONT_READY
     if _FONT_READY or not _HAS_MPL:
         return
     _FONT_READY = True
     font_dir = os.path.join(os.path.dirname(__file__), "fonts")
-    bundled = [
-        os.path.join(font_dir, "NotoSansArabic-Regular.ttf"),
-        os.path.join(font_dir, "NotoNaskhArabic-Regular.ttf"),
-        os.path.join(font_dir, "Amiri-Regular.ttf"),
-        os.path.join(font_dir, "Cairo-Regular.ttf"),
-    ]
+    # Same method as reference: pick an Arabic-capable TTF and use reshape+bidi.
+    # Prefer full-coverage system fonts on Windows; prefer bundled Noto on Linux/Streamlit Cloud.
     windows = [
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/tahoma.ttf",
         "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/calibri.ttf",
+    ]
+    bundled = [
+        os.path.join(font_dir, "Amiri-Regular.ttf"),
+        os.path.join(font_dir, "NotoNaskhArabic-Regular.ttf"),
+        os.path.join(font_dir, "NotoSansArabic-Regular.ttf"),
+        os.path.join(font_dir, "DroidNaskh-Bold.ttf"),
     ]
     linux = [
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
-    has_bundled = any(os.path.exists(p) for p in bundled)
-    if not has_bundled:
-        dl = _ensure_arabic_font_file()
-        if dl and dl not in bundled:
-            bundled.insert(0, dl)
-
-    # Prefer system Arabic fonts on Windows (best glyph coverage), bundled fonts on Linux/cloud.
-    if os.name == "nt":
-        candidates = windows + bundled + linux
-    else:
-        candidates = bundled + linux + windows
+    candidates = (windows + bundled + linux) if os.name == "nt" else (bundled + linux + windows)
     for path in candidates:
         if os.path.exists(path):
             try:
                 fm.fontManager.addfont(path)
-                prop = fm.FontProperties(fname=path)
-                family = prop.get_name()
-                # Use family fallback list so missing glyphs (e.g. %, |) can fall back.
-                _FONT_PROP = fm.FontProperties(family=[family, "DejaVu Sans", "Arial", "Tahoma", "sans-serif"])
+                _FONT_PROP = fm.FontProperties(fname=path)
+                family = _FONT_PROP.get_name()
                 plt.rcParams["font.family"] = "sans-serif"
                 plt.rcParams["font.sans-serif"] = [family, "DejaVu Sans", "Arial", "Tahoma"]
-                plt.rcParams["axes.unicode_minus"] = False
                 return
             except Exception:
                 continue
@@ -129,38 +64,16 @@ def _init_font():
 
 def _shape(text):
     s = str(text)
-    if not s:
+    if not _HAS_ARABIC:
         return s
     # only reshape if contains arabic
     if not any("\u0600" <= ch <= "\u06FF" for ch in s):
         return s
-    if not _HAS_ARABIC:
-        return s
     try:
-        import re
-        # Protect number/date/percent runs so bidi doesn't reverse their digit order.
-        placeholders = []
-        def _hold(m):
-            # Use letters-only placeholder (digits would be bidi-reordered).
-            n = len(placeholders)
-            key = f"XNUM{chr(65 + (n % 26))}{chr(65 + ((n // 26) % 26))}X"
-            placeholders.append((key, m.group(0)))
-            return key
-        protected = re.sub(r"[0-9\u0660-\u0669]+(?:[./:\-\u2192\u2190%][0-9\u0660-\u0669%]+)*%?|%", _hold, s)
-        reshaped = arabic_reshaper.reshape(protected)
-        visual = get_display(reshaped)
-        for key, token in placeholders:
-            if key in visual:
-                visual = visual.replace(key, token)
-            else:
-                rkey = key[::-1]
-                visual = visual.replace(rkey, token)
-        return visual
+        reshaped = arabic_reshaper.reshape(s)
+        return get_display(reshaped)
     except Exception:
-        try:
-            return get_display(arabic_reshaper.reshape(str(text)))
-        except Exception:
-            return str(text)
+        return s
 
 
 # Dawn palette (night navy, moon white, star yellow)

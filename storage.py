@@ -1,5 +1,6 @@
 ﻿import json
 import os
+import time
 from datetime import datetime
 
 import streamlit as st
@@ -9,11 +10,13 @@ from sheets_client import get_service
 
 COLLECTIONS = ("locations", "groups", "students", "teachers", "attendance", "settings")
 CHUNK_SIZE = 40000
+REMOTE_TTL_SECONDS = 20  # auto-refresh window for Google Sheets reads
 
 CACHE_DIR = os.path.join(TEMP_DATA_DIR, "db")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 _MEMORY = {name: None for name in COLLECTIONS}
+_MEMORY_TS = {name: 0.0 for name in COLLECTIONS}
 
 
 def _db_sheet_id():
@@ -31,6 +34,11 @@ def _db_sheet_id():
 
 def _tab(name):
     return f"{DB_TAB_PREFIX}{name}"
+
+
+def _is_fresh(name):
+    ts = _MEMORY_TS.get(name) or 0.0
+    return bool(ts) and (time.time() - ts) < REMOTE_TTL_SECONDS
 
 
 def _cache_path(name):
@@ -107,29 +115,46 @@ def _save_remote(name, rows):
     return True
 
 
-def load_collection(name):
+def load_collection(name, force_remote=False):
     if name not in COLLECTIONS:
         raise ValueError(f"Unknown collection: {name}")
-    if _MEMORY.get(name) is not None:
+
+    # Fast path: in-memory cache is fresh enough.
+    if not force_remote and _MEMORY.get(name) is not None and _is_fresh(name):
         return _MEMORY[name]
+
     rows = None
-    try:
-        rows = _load_remote(name)
-    except Exception as e:
-        # keep local fallback; surface error once
-        st.session_state.setdefault("storage_error", str(e))
-        rows = None
+    remote_ok = False
+    if _db_sheet_id():
+        try:
+            rows = _load_remote(name)
+            remote_ok = rows is not None
+        except Exception as e:
+            st.session_state.setdefault("storage_error", str(e))
+            rows = None
+
     if rows is None:
-        rows = _load_local(name)
+        # Fallback to memory (stale) then local cache when remote is unavailable.
+        if _MEMORY.get(name) is not None:
+            rows = _MEMORY[name]
+        else:
+            rows = _load_local(name)
+
     if not isinstance(rows, list):
         rows = []
+
     _MEMORY[name] = rows
-    # refresh local cache when remote loaded
-    try:
-        if _db_sheet_id() and rows is not None:
+    if remote_ok:
+        _MEMORY_TS[name] = time.time()
+        st.session_state.pop("storage_error", None)
+        try:
             _save_local(name, rows)
-    except Exception:
-        pass
+        except Exception:
+            pass
+    else:
+        # Keep timestamp as-is for stale memory fallback; set one for local-only mode.
+        if not _db_sheet_id():
+            _MEMORY_TS[name] = time.time()
     return rows
 
 
@@ -137,6 +162,7 @@ def save_collection(name, rows):
     if name not in COLLECTIONS:
         raise ValueError(f"Unknown collection: {name}")
     _MEMORY[name] = rows
+    _MEMORY_TS[name] = time.time()
     _save_local(name, rows)
     try:
         ok = _save_remote(name, rows)
@@ -148,14 +174,34 @@ def save_collection(name, rows):
         return False
 
 
-def reload_all():
+def reload_all(force_remote=True):
     for name in COLLECTIONS:
         _MEMORY[name] = None
-    # force reload
+        _MEMORY_TS[name] = 0.0
     data = {}
     for name in COLLECTIONS:
-        data[name] = load_collection(name)
+        data[name] = load_collection(name, force_remote=force_remote)
     return data
+
+
+def data_fingerprint(force_remote=True):
+    """Return a lightweight fingerprint of current data for change detection."""
+    data = reload_all(force_remote=force_remote) if force_remote else {n: (_MEMORY.get(n) or []) for n in COLLECTIONS}
+    parts = []
+    for name in COLLECTIONS:
+        rows = data.get(name) or []
+        parts.append(f"{name}:{len(rows)}")
+        if rows:
+            last = rows[-1]
+            if isinstance(last, dict):
+                # stable-ish marker: id + common mutable fields
+                marker = last.get("id", "")
+                marker2 = last.get("active", "")
+                marker3 = last.get("marked_at", "") or last.get("token", "") or last.get("name", "")
+                parts.append(f"{marker}|{marker2}|{marker3}")
+            else:
+                parts.append(str(last)[:80])
+    return "||".join(parts)
 
 
 def get_status():
@@ -164,4 +210,5 @@ def get_status():
         "mode": "google_sheets" if _db_sheet_id() else "local_only",
         "cache_dir": CACHE_DIR,
         "error": st.session_state.get("storage_error"),
+        "remote_ttl_seconds": REMOTE_TTL_SECONDS,
     }

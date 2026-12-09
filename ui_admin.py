@@ -1,11 +1,17 @@
 ﻿import streamlit as st
 import pandas as pd
+import streamlit.components.v1 as components
 from datetime import datetime, date
 
 import db
 import stats
-from storage import get_status, reload_all
-from design_export import leaderboard_to_jpeg, leaderboard_to_html
+from storage import get_status, reload_all, data_fingerprint
+from design_export import (
+    leaderboard_to_jpeg,
+    leaderboard_to_html,
+    daily_attendance_to_html,
+    daily_attendance_to_jpeg,
+)
 from config import ADMIN_PASSWORD_SECRET, DEFAULT_ADMIN_PASSWORD
 
 
@@ -73,6 +79,38 @@ def _group_select(key, include_all=True, allow_none=False, label="المجموع
     return st.selectbox(label, options=options, format_func=lambda x: x[1], key=key)
 
 
+@st.fragment(run_every=20)
+def _auto_sync_watch_fragment():
+    status = get_status()
+    if status["mode"] != "google_sheets":
+        return
+    if not st.session_state.get("auto_sync_enabled", True):
+        return
+    try:
+        fp = data_fingerprint(force_remote=True)
+    except Exception:
+        return
+    last = st.session_state.get("_last_data_fingerprint")
+    if last is None:
+        st.session_state["_last_data_fingerprint"] = fp
+        return
+    if fp != last:
+        st.session_state["_last_data_fingerprint"] = fp
+        st.toast("تم رصد تحديث في Google Sheet - جارٍ تحديث الصفحة...")
+        st.rerun(scope="app")
+
+
+def _auto_sync_watcher():
+    """Auto-refresh data from Google Sheets and rerun UI when changes are detected."""
+    status = get_status()
+    if status["mode"] != "google_sheets":
+        return
+
+    st.sidebar.toggle("مزامنة تلقائية مع Google Sheet", value=True, key="auto_sync_enabled")
+    st.sidebar.caption("يتم فحص Google Sheet تلقائياً كل 20 ثانية وتحديث الصفحة عند وجود تغيير.")
+    _auto_sync_watch_fragment()
+
+
 def render_admin():
     if not ensure_admin_auth():
         return
@@ -89,13 +127,16 @@ def render_admin():
         with st.sidebar.expander("تفاصيل الخطأ"):
             st.code(status["error"])
 
+    _auto_sync_watcher()
+
     if st.sidebar.button("إعادة تحميل البيانات", width="stretch"):
         reload_all()
         st.rerun()
 
-    tab_dash, tab_att, tab_manage, tab_export, tab_settings = st.tabs([
+    tab_dash, tab_att, tab_today, tab_manage, tab_export, tab_settings = st.tabs([
         "📊 لوحة الصدارة والإحصائيات",
         "✅ الحضور",
+        "🌅 فرسان اليوم",
         "🗂️ الإدارة",
         "🖼️ التصدير",
         "⚙️ الإعدادات",
@@ -105,6 +146,8 @@ def render_admin():
         _tab_dashboard()
     with tab_att:
         _tab_attendance()
+    with tab_today:
+        _tab_today()
     with tab_manage:
         _tab_manage()
     with tab_export:
@@ -444,7 +487,7 @@ def _tab_manage():
 
 
 def _tab_export():
-    st.subheader("تصدير لوحة الصدارة")
+    st.subheader("تصدير لوحة الصدارة (معاينة)")
     start_def, end_def = _date_bounds()
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -471,20 +514,98 @@ def _tab_export():
             title = f"لوحة الصدارة - {g.get('name','')}"
     subtitle = f"الفترة: {s_from} → {s_to}"
 
+    html = leaderboard_to_html(df, title=title, subtitle=subtitle)
+    jpg = leaderboard_to_jpeg(df, title=title, subtitle=subtitle)
+
+    st.markdown("#### معاينة لوحة الصدارة (HTML)")
+    components.html(html, height=720, scrolling=True)
+
+    if jpg:
+        st.markdown("#### معاينة صورة JPEG (جاهزة للتحميل)")
+        st.image(jpg, caption="معاينة لوحة الصدارة", width="stretch")
+    else:
+        st.info("لا يمكن إنشاء معاينة JPEG حالياً (تأكد من وجود بيانات وتثبيت matplotlib).")
+
+    st.markdown("#### تنزيل")
     c1, c2, c3 = st.columns(3)
     with c1:
         st.download_button("تنزيل CSV", data=df.to_csv(index=False).encode("utf-8-sig"), file_name="leaderboard.csv", mime="text/csv", width="stretch")
     with c2:
-        jpg = leaderboard_to_jpeg(df, title=title, subtitle=subtitle)
-        if jpg:
-            st.download_button("تنزيل صورة JPEG", data=jpg, file_name="leaderboard.jpg", mime="image/jpeg", width="stretch")
-        else:
-            st.info("لتصدير JPEG ثبّت matplotlib و arabic-reshaper و python-bidi.")
+        st.download_button("تنزيل صورة JPEG", data=jpg if jpg else b"", file_name="leaderboard.jpg", mime="image/jpeg", width="stretch", disabled=not bool(jpg))
     with c3:
-        html = leaderboard_to_html(df, title=title, subtitle=subtitle)
         st.download_button("تنزيل صفحة HTML", data=html.encode("utf-8"), file_name="leaderboard.html", mime="text/html", width="stretch")
 
-    st.caption("ملف HTML يمكن فتحه في المتصفح ثم طباعته أو حفظه كصورة/PDF.")
+    st.caption("يمكنك تحميل الصورة مباشرة، أو تحميل HTML وفتحه ثم حفظه/طباعته.")
+
+
+def _tab_today():
+    st.subheader("🌅 فرسان اليوم")
+    st.caption("عرض حضور اليوم حسب المجموعات (معاينة HTML + تحميل كصورة).")
+
+    c1, c2, c3 = st.columns([1, 1, 2])
+    with c1:
+        day = st.date_input("التاريخ", value=date.today(), key="today_day")
+    with c2:
+        loc_sel = _location_select("today_loc", include_all=True)
+    loc_id = None if loc_sel[0] == "all" else loc_sel[0]
+
+    ds = day.strftime("%Y-%m-%d")
+    sections = stats.daily_attendance_by_group(ds, location_id=loc_id)
+    total_present = sum(int(s.get("count", 0)) for s in sections)
+    groups_with = sum(1 for s in sections if int(s.get("count", 0)) > 0)
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("عدد الحاضرين اليوم", total_present)
+    m2.metric("مجموعات بها حضور", groups_with)
+    m3.metric("إجمالي المجموعات", len(sections))
+
+    title = "فرسان اليوم"
+    subtitle = f"تاريخ: {ds}"
+    if loc_id is not None:
+        # show selected location name
+        locs = {int(l["id"]): l.get("name", "") for l in db.load_collection("locations")}
+        subtitle += f" | مكان السكن: {locs.get(int(loc_id), '')}"
+
+    html = daily_attendance_to_html(ds, sections, title=title, subtitle=subtitle)
+    jpg = daily_attendance_to_jpeg(ds, sections, title=title, subtitle=subtitle)
+
+    d1, d2 = st.columns(2)
+    with d1:
+        st.download_button(
+            "تنزيل كصورة JPEG",
+            data=jpg if jpg else b"",
+            file_name=f"fursan_today_{ds}.jpg",
+            mime="image/jpeg",
+            disabled=not bool(jpg),
+            width="stretch",
+        )
+        if not jpg:
+            st.caption("تعذر إنشاء الصورة (matplotlib غير متاح).")
+    with d2:
+        st.download_button(
+            "تنزيل صفحة HTML",
+            data=html.encode("utf-8"),
+            file_name=f"fursan_today_{ds}.html",
+            mime="text/html",
+            width="stretch",
+        )
+
+    st.markdown("#### المعاينة (HTML)")
+    components.html(html, height=760, scrolling=True)
+
+    if jpg:
+        st.markdown("#### معاينة الصورة")
+        st.image(jpg, caption="فرسان اليوم - معاينة الصورة", width="stretch")
+
+    # Also show a simple text/table summary for quick reading
+    with st.expander("عرض ملخص نصي"):
+        for sec in sections:
+            names = sec.get("attendees") or []
+            st.markdown(f"**{sec.get('group_name','')}** ({sec.get('count',0)})")
+            if names:
+                st.write("، ".join(names))
+            else:
+                st.write("—")
 
 
 def _tab_settings():

@@ -172,6 +172,41 @@ def daily_totals(start_date=None, end_date=None, group_id=None, location_id=None
     return df
 
 
+def daily_attendance_by_group(date_str, location_id=None):
+    """Return list of {group_id, group_name, attendees:[names]} for a specific date."""
+    ds = db._norm_date(date_str)
+    groups = db.get_groups(include_inactive=False)
+    students = db.get_students(include_inactive=False, location_id=location_id)
+    students_by_id = {int(s["id"]): s for s in students}
+    att = db.get_attendance(date_str=ds)
+
+    present_by_group = {}
+    for r in att:
+        if int(r.get("present", 0)) != 1:
+            continue
+        sid = int(r.get("student_id", -1))
+        gid = int(r.get("group_id", -1))
+        s = students_by_id.get(sid)
+        if not s:
+            continue
+        # respect location filter (already applied via students_by_id)
+        present_by_group.setdefault(gid, []).append(s.get("name", ""))
+
+    rows = []
+    for g in groups:
+        gid = int(g["id"])
+        names = sorted(present_by_group.get(gid, []), key=lambda x: str(x))
+        rows.append({
+            "group_id": gid,
+            "group_name": g.get("name", ""),
+            "attendees": names,
+            "count": len(names),
+        })
+    # show groups with attendees first, then others; keep name as tiebreaker
+    rows.sort(key=lambda x: (-int(x["count"] > 0), -x["count"], str(x["group_name"])))
+    return rows
+
+
 def kpis(start_date=None, end_date=None, group_id=None, location_id=None):
     lb = leaderboard(start_date, end_date, group_id=group_id, location_id=location_id)
     total_students = len(lb)

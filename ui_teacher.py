@@ -4,6 +4,7 @@ from datetime import datetime, date
 
 import db
 import stats
+from storage import data_fingerprint, get_status
 from design_export import leaderboard_to_jpeg, leaderboard_to_html
 
 
@@ -36,6 +37,28 @@ def get_teacher_context():
     return {"group": group}
 
 
+def _auto_sync_teacher():
+    status = get_status()
+    if status["mode"] != "google_sheets":
+        return
+
+    @st.fragment(run_every=20)
+    def _watch():
+        try:
+            fp = data_fingerprint(force_remote=True)
+        except Exception:
+            return
+        last = st.session_state.get("_last_data_fingerprint_teacher")
+        if last is None:
+            st.session_state["_last_data_fingerprint_teacher"] = fp
+            return
+        if fp != last:
+            st.session_state["_last_data_fingerprint_teacher"] = fp
+            st.rerun()
+
+    _watch()
+
+
 def render_teacher_page(ctx):
     group = ctx["group"]
     gid = int(group["id"])
@@ -43,6 +66,7 @@ def render_teacher_page(ctx):
     st.title("🌅 فرسان الفجر")
     st.subheader(f"مجموعة: {group.get('name', '')}")
     st.caption("صفحة تسجيل الحضور الخاصة بهذه المجموعة فقط.")
+    _auto_sync_teacher()
 
     msg = st.session_state.pop("teacher_save_msg", None)
     if msg:
